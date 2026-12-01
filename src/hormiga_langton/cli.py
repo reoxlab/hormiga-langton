@@ -1,0 +1,112 @@
+"""Línea de comandos de la hormiga de Langton.
+
+Dos subcomandos:
+
+- ``simular``: corre la simulación, imprime las métricas canónicas en JSON
+  (la salida estable que usa la serie de comparación de lenguajes) y, si se
+  pide, genera frames y vídeo timelapse.
+- ``autopista``: verifica el ciclo de 104 pasos desde un paso dado.
+
+Ejemplos:
+    hormiga simular --pasos 12000
+    hormiga simular --pasos 12000 --metricas metricas.json --frames-dir frames --video timelapse.mp4
+    hormiga autopista --desde 9977 --ciclos 6
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from hormiga_langton.nucleo import (
+    PASO_AUTOPISTA,
+    PERIODO_AUTOPISTA,
+    Hormiga,
+    detectar_autopista,
+)
+from hormiga_langton.render import generar_frames, generar_video
+
+# Pasos muestreados para los frames del reel: lentos al inicio (simetría),
+# cada vez más espaciados en el caos, y densos al aparecer la autopista.
+MUESTRAS_REEL = [
+    0, 25, 50, 100, 200, 400, 800, 1500, 3000, 5000,
+    7000, 9000, 9500, 9900, 9977, 10100, 10400, 10800, 11200, 12000,
+]
+
+
+def _parsear_muestras(texto: str) -> list[int]:
+    """Convierte "0,100,200" en [0, 100, 200]."""
+    return [int(p) for p in texto.split(",") if p.strip()]
+
+
+def cmd_simular(args: argparse.Namespace) -> int:
+    """Ejecuta ``simular``: corre, mide, y opcionalmente renderiza."""
+    hormiga = Hormiga()
+    if args.frames_dir or args.video:
+        muestras = _parsear_muestras(args.muestras) if args.muestras else MUESTRAS_REEL
+        muestras = sorted(set(m for m in muestras if m <= args.pasos))
+        if args.pasos not in muestras:
+            muestras.append(args.pasos)
+        fotos = hormiga.instantaneas(muestras)
+        rutas = generar_frames(fotos, args.frames_dir or "frames")
+        if args.video:
+            # Timelapse aparte: una foto cada --video-cada pasos.
+            puntos = list(range(0, args.pasos + 1, args.video_cada))
+            if puntos[-1] != args.pasos:
+                puntos.append(args.pasos)
+            hormiga2 = Hormiga()
+            fotos_video = hormiga2.instantaneas(puntos)
+            generar_frames(fotos_video, "frames_timelapse", plantilla="tl_{i:04d}.png")
+            generar_video("frames_timelapse", args.video, fps=args.fps)
+        print(f"frames: {len(rutas)} en {args.frames_dir or 'frames'}", file=sys.stderr)
+    else:
+        hormiga.avanzar(args.pasos)
+    resultado = hormiga.resultado()
+    metricas = resultado.como_diccionario()
+    if args.metricas:
+        with open(args.metricas, "w", encoding="utf-8") as f:
+            json.dump(metricas, f, indent=2, ensure_ascii=False)
+    print(json.dumps(metricas, ensure_ascii=False))
+    return 0
+
+
+def cmd_autopista(args: argparse.Namespace) -> int:
+    """Ejecuta ``autopista``: verifica el ciclo de 104 pasos."""
+    det = detectar_autopista(desde_paso=args.desde, periodo=PERIODO_AUTOPISTA, ciclos=args.ciclos)
+    print(json.dumps(det, ensure_ascii=False))
+    return 0 if det["verificado"] else 1
+
+
+def construir_parser() -> argparse.ArgumentParser:
+    """Construye el parser de argumentos del CLI."""
+    parser = argparse.ArgumentParser(
+        prog="hormiga",
+        description="Hormiga de Langton: dos reglas, caos y una autopista de 104 pasos.",
+    )
+    sub = parser.add_subparsers(dest="comando", required=True)
+    p_sim = sub.add_parser("simular", help="Simula N pasos e imprime las métricas en JSON.")
+    p_sim.add_argument("--pasos", type=int, default=12_000, help="Pasos a simular (def: 12000).")
+    p_sim.add_argument("--metricas", help="Archivo JSON donde guardar las métricas.")
+    p_sim.add_argument("--frames-dir", help="Directorio de los frames del reel.")
+    p_sim.add_argument("--muestras", help="Pasos de los frames, separados por comas.")
+    p_sim.add_argument("--video", help="MP4 timelapse a generar.")
+    p_sim.add_argument("--video-cada", type=int, default=100, help="Pasos entre fotos del vídeo (def: 100).")
+    p_sim.add_argument("--fps", type=int, default=30, help="FPS del vídeo (def: 30).")
+    p_sim.set_defaults(func=cmd_simular)
+    p_aut = sub.add_parser("autopista", help="Verifica el ciclo de 104 pasos.")
+    p_aut.add_argument("--desde", type=int, default=PASO_AUTOPISTA, help="Paso desde el que comprobar (def: 10000).")
+    p_aut.add_argument("--ciclos", type=int, default=6, help="Ciclos de 104 pasos a comprobar (def: 6).")
+    p_aut.set_defaults(func=cmd_autopista)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Punto de entrada del comando ``hormiga``."""
+    parser = construir_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
