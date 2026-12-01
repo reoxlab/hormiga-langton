@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+frames/
+frames_timelapse/
+*.mp4
+graphify-out/
+.pytest_cache/
