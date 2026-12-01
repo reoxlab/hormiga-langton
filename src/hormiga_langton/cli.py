@@ -18,6 +18,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
+from pathlib import Path
 
 from hormiga_langton.nucleo import (
     PASO_AUTOPISTA,
@@ -40,28 +42,52 @@ def _parsear_muestras(texto: str) -> list[int]:
     return [int(p) for p in texto.split(",") if p.strip()]
 
 
-def cmd_simular(args: argparse.Namespace) -> int:
-    """Ejecuta ``simular``: corre, mide, y opcionalmente renderiza."""
+def _fallo(parser: argparse.ArgumentParser, mensaje: str) -> int:
+    """Imprime un error de uso y devuelve el código de salida 2."""
+    print(f"hormiga: error: {mensaje}", file=sys.stderr)
+    parser.print_usage(sys.stderr)
+    return 2
+
+
+def cmd_simular(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Ejecuta ``simular``: corre una sola vez, mide, y opcionalmente renderiza."""
+    if args.pasos < 0:
+        return _fallo(parser, "--pasos no puede ser negativo")
+    if args.video_cada <= 0:
+        return _fallo(parser, "--video-cada debe ser mayor que 0")
+    if args.metricas:
+        Path(args.metricas).parent.mkdir(parents=True, exist_ok=True)
+
+    # Una sola simulación: la unión de los puntos del reel y del vídeo se
+    # recorre una vez y las fotos se reparten después.
+    muestras = _parsear_muestras(args.muestras) if args.muestras else MUESTRAS_REEL
+    muestras = sorted(set(m for m in muestras if 0 <= m <= args.pasos))
+    puntos_video: list[int] = []
+    if args.video:
+        puntos_video = list(range(0, args.pasos + 1, args.video_cada))
+        if not puntos_video or puntos_video[-1] != args.pasos:
+            puntos_video.append(args.pasos)
+    puntos = sorted(set(muestras) | set(puntos_video))
+    if args.pasos not in puntos:
+        puntos.append(args.pasos)
     hormiga = Hormiga()
-    if args.frames_dir or args.video:
-        muestras = _parsear_muestras(args.muestras) if args.muestras else MUESTRAS_REEL
-        muestras = sorted(set(m for m in muestras if m <= args.pasos))
-        if args.pasos not in muestras:
-            muestras.append(args.pasos)
-        fotos = hormiga.instantaneas(muestras)
-        rutas = generar_frames(fotos, args.frames_dir or "frames")
-        if args.video:
-            # Timelapse aparte: una foto cada --video-cada pasos.
-            puntos = list(range(0, args.pasos + 1, args.video_cada))
-            if puntos[-1] != args.pasos:
-                puntos.append(args.pasos)
-            hormiga2 = Hormiga()
-            fotos_video = hormiga2.instantaneas(puntos)
-            generar_frames(fotos_video, "frames_timelapse", plantilla="tl_{i:04d}.png")
-            generar_video("frames_timelapse", args.video, fps=args.fps)
-        print(f"frames: {len(rutas)} en {args.frames_dir or 'frames'}", file=sys.stderr)
-    else:
+    fotos = hormiga.instantaneas(puntos) if puntos else []
+    if not fotos:
         hormiga.avanzar(args.pasos)
+
+    if args.frames_dir:
+        fotos_reel = [f for f in fotos if f["paso"] in set(muestras)]
+        rutas = generar_frames(fotos_reel, args.frames_dir)
+        print(f"frames: {len(rutas)} en {args.frames_dir}", file=sys.stderr)
+    if args.video:
+        fotos_video = [f for f in fotos if f["paso"] in set(puntos_video)]
+        # Directorio temporal: no se mezclan frames de corridas previas ni
+        # se deja basura en el directorio de trabajo.
+        with tempfile.TemporaryDirectory(prefix="hormiga-timelapse-") as tmp:
+            generar_frames(fotos_video, tmp, plantilla="tl_{i:05d}.png")
+            generar_video(tmp, args.video, fps=args.fps)
+        print(f"video: {args.video}", file=sys.stderr)
+
     resultado = hormiga.resultado()
     metricas = resultado.como_diccionario()
     if args.metricas:
@@ -73,7 +99,11 @@ def cmd_simular(args: argparse.Namespace) -> int:
 
 def cmd_autopista(args: argparse.Namespace) -> int:
     """Ejecuta ``autopista``: verifica el ciclo de 104 pasos."""
-    det = detectar_autopista(desde_paso=args.desde, periodo=PERIODO_AUTOPISTA, ciclos=args.ciclos)
+    try:
+        det = detectar_autopista(desde_paso=args.desde, periodo=PERIODO_AUTOPISTA, ciclos=args.ciclos)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(json.dumps(det, ensure_ascii=False))
     return 0 if det["verificado"] else 1
 
@@ -105,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     """Punto de entrada del comando ``hormiga``."""
     parser = construir_parser()
     args = parser.parse_args(argv)
+    if args.comando == "simular":
+        return args.func(args, parser)
     return args.func(args)
 
 

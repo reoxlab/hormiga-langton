@@ -6,12 +6,14 @@ en Magi; si cambian, es que cambió el motor, no el test.
 
 import json
 
-import numpy as np
 import pytest
 
 from hormiga_langton.cli import main
 from hormiga_langton.nucleo import (
     Hormiga,
+    codificar,
+    decodificar,
+    desplazar_claves,
     detectar_autopista,
     simular,
 )
@@ -32,6 +34,30 @@ def test_primeros_pasos_bloque_2x2():
     assert len(h.negras) == 3
 
 
+def test_codificar_decodificar_negativos():
+    """Codificar/decodificar es ida y vuelta, también con negativos."""
+    import numpy as np
+
+    for fila, columna in [(0, 0), (2, -2), (-5, 7), (-2**31, 2**31 - 1), (123, -456)]:
+        claves = np.array([codificar(fila, columna)], dtype=np.int64)
+        f, c = decodificar(claves)
+        assert (int(f[0]), int(c[0])) == (fila, columna)
+
+
+def test_desplazar_claves_cruzando_cero():
+    """Desplazar claves cruza columna 0 sin romper la fila (hallazgo ALTO).
+
+    La suma lineal de claves falla aquí: codificar(0, 0) + ((2 << 32) - 2)
+    da fila 1 en vez de 2. desplazar_claves debe dar (2, -2).
+    """
+    import numpy as np
+
+    desplazadas = desplazar_claves({codificar(0, 0)}, 2, -2)
+    assert desplazadas == {codificar(2, -2)}
+    f, c = decodificar(np.array(sorted(desplazadas), dtype=np.int64))
+    assert (int(f[0]), int(c[0])) == (2, -2)
+
+
 def test_doce_mil_pasos_valores_fijados():
     """12,000 pasos: posición, conteo, caja y hash fijados."""
     r, _ = simular(12_000)
@@ -47,6 +73,33 @@ def test_determinismo():
     r1, _ = simular(12_000)
     r2, _ = simular(12_000)
     assert r1 == r2
+
+
+def test_guardar_historial():
+    """El historial registra posición y dirección tras cada paso."""
+    _, hist = simular(5, guardar_historial=True)
+    assert hist is not None
+    filas, columnas, direcciones = hist
+    assert (int(filas[-1]), int(columnas[-1])) == (0, -1)
+    assert int(direcciones[-1]) == 3
+    _, sin_hist = simular(5, guardar_historial=False)
+    assert sin_hist is None
+
+
+def test_instantaneas_orden_y_validacion():
+    """Las instantáneas salen en orden y validan sus puntos."""
+    h = Hormiga()
+    fotos = h.instantaneas([0, 10, 100])
+    assert [f["paso"] for f in fotos] == [0, 10, 100]
+    assert (fotos[-1]["fila"], fotos[-1]["columna"]) == (h.fila, h.columna)
+    with pytest.raises(ValueError):
+        Hormiga().instantaneas([100, 10])
+    with pytest.raises(ValueError):
+        Hormiga().instantaneas([-5])
+    h2 = Hormiga()
+    h2.avanzar(50)
+    with pytest.raises(ValueError):
+        h2.instantaneas([40])
 
 
 def test_autopista_desde_9977():
@@ -70,6 +123,16 @@ def test_antes_de_la_autopista_no_verifica():
     assert det["verificado"] is False
 
 
+def test_autopista_exige_dos_ciclos():
+    """Con menos de 2 ciclos no hay nada con qué comparar: error, no True."""
+    with pytest.raises(ValueError):
+        detectar_autopista(desde_paso=10_000, ciclos=1)
+    with pytest.raises(ValueError):
+        detectar_autopista(desde_paso=10_000, ciclos=0)
+    with pytest.raises(ValueError):
+        detectar_autopista(desde_paso=-1, ciclos=2)
+
+
 def test_un_millon_de_pasos():
     """1,000,000 de pasos: el diseño disperso aguanta sin crecer la rejilla."""
     r, _ = simular(1_000_000)
@@ -87,10 +150,17 @@ def test_cli_simular_json(capsys):
     assert "hash_estado" in metricas
 
 
+def test_cli_simular_valida_argumentos():
+    """El CLI rechaza pasos negativos y video-cada no positivo."""
+    assert main(["simular", "--pasos", "-1"]) == 2
+    assert main(["simular", "--pasos", "100", "--video-cada", "0"]) == 2
+
+
 def test_cli_autopista():
     """El CLI de autopista devuelve 0 cuando verifica y 1 cuando no."""
     assert main(["autopista", "--desde", "10000", "--ciclos", "2"]) == 0
     assert main(["autopista", "--desde", "9500", "--ciclos", "2"]) == 1
+    assert main(["autopista", "--desde", "10000", "--ciclos", "1"]) == 2
 
 
 def test_render_un_frame(tmp_path):
@@ -102,3 +172,15 @@ def test_render_un_frame(tmp_path):
     filas, columnas = h.coordenadas_negras()
     ruta = dibujar_instantanea(filas, columnas, h.fila, h.columna, h.direccion, tmp_path / "f.png")
     assert ruta.exists() and ruta.stat().st_size > 1_000
+
+
+def test_generar_frames_y_video(tmp_path):
+    """Frames con la plantilla por defecto + vídeo con su patrón: ida y vuelta."""
+    from hormiga_langton.render import generar_frames, generar_video
+
+    h = Hormiga()
+    fotos = h.instantaneas([0, 100, 200])
+    rutas = generar_frames(fotos, tmp_path / "frames", plantilla="tl_{i:05d}.png")
+    assert len(rutas) == 3
+    video = generar_video(tmp_path / "frames", tmp_path / "prueba.mp4", fps=30)
+    assert video.exists() and video.stat().st_size > 1_000

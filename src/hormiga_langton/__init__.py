@@ -18,6 +18,9 @@ from hormiga_langton.nucleo import (
     NOMBRES_DIRECCION,
     Hormiga,
     Resultado,
+    codificar,
+    decodificar,
+    desplazar_claves,
     detectar_autopista,
     simular,
 )
@@ -26,6 +29,9 @@ __all__ = [
     "Hormiga",
     "NOMBRES_DIRECCION",
     "Resultado",
+    "codificar",
+    "decodificar",
+    "desplazar_claves",
     "detectar_autopista",
     "simular",
 ]

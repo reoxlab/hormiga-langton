@@ -18,7 +18,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 COLOR_VINO = "#80001E"
-COLOR_DORADO = "#CCA757"
 
 # Ángulo del marcador triangular por dirección: 0 norte, 1 este, 2 sur, 3 oeste.
 ANGULOS_MARCADOR = (0, -90, 180, 90)
@@ -27,8 +26,8 @@ ANGULOS_MARCADOR = (0, -90, 180, 90)
 def dibujar_instantanea(
     filas_negras: np.ndarray,
     columnas_negras: np.ndarray,
-    fila_ant: int,
-    columna_ant: int,
+    fila_hormiga: int,
+    columna_hormiga: int,
     direccion: int,
     ruta: str | Path,
     titulo: str | None = None,
@@ -39,7 +38,7 @@ def dibujar_instantanea(
 
     Parámetros:
         filas_negras, columnas_negras: coordenadas de las casillas negras.
-        fila_ant, columna_ant: posición de la hormiga.
+        fila_hormiga, columna_hormiga: posición de la hormiga.
         direccion: 0 norte, 1 este, 2 sur, 3 oeste.
         ruta: archivo PNG de salida.
         titulo: texto opcional arriba (p. ej. el número de paso).
@@ -53,8 +52,8 @@ def dibujar_instantanea(
     ruta = Path(ruta)
     if lado_ventana is not None:
         mitad = lado_ventana // 2
-        f_min, f_max = fila_ant - mitad, fila_ant + mitad
-        c_min, c_max = columna_ant - mitad, columna_ant + mitad
+        f_min, f_max = fila_hormiga - mitad, fila_hormiga + mitad
+        c_min, c_max = columna_hormiga - mitad, columna_hormiga + mitad
     elif filas_negras.size:
         f_min, f_max = int(filas_negras.min()) - 5, int(filas_negras.max()) + 5
         c_min, c_max = int(columnas_negras.min()) - 5, int(columnas_negras.max()) + 5
@@ -75,8 +74,8 @@ def dibujar_instantanea(
     ax.imshow(rejilla, cmap=matplotlib.colors.ListedColormap(["white", "black"]),
               interpolation="nearest", vmin=0, vmax=1)
     ax.plot(
-        columna_ant - c_min,
-        fila_ant - f_min,
+        columna_hormiga - c_min,
+        fila_hormiga - f_min,
         marker=(3, 0, ANGULOS_MARCADOR[direccion]),
         markersize=18,
         markerfacecolor=COLOR_VINO,
@@ -87,15 +86,17 @@ def dibujar_instantanea(
     ax.axis("off")
     if titulo:
         ax.set_title(titulo, fontsize=14, color="#131315", pad=10)
-    fig.savefig(ruta, dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.1)
-    plt.close(fig)
+    try:
+        fig.savefig(ruta, dpi=dpi, facecolor="white", bbox_inches="tight", pad_inches=0.1)
+    finally:
+        plt.close(fig)
     return ruta
 
 
 def generar_frames(
     fotos: list[dict],
     dir_salida: str | Path,
-    lado_ventana: int = 160,
+    lado_ventana: int | None = 160,
     plantilla: str = "frame_{i:04d}_paso_{paso:06d}.png",
 ) -> list[Path]:
     """Genera un PNG por foto (ver ``Hormiga.instantaneas``) en ``dir_salida``.
@@ -122,9 +123,18 @@ def generar_frames(
     return rutas
 
 
-def generar_video(dir_frames: str | Path, salida: str | Path, fps: int = 30) -> Path:
-    """Monta los ``frame_*.png`` de ``dir_frames`` en un MP4 con ffmpeg.
+def generar_video(
+    dir_frames: str | Path,
+    salida: str | Path,
+    fps: int = 30,
+    patron: str = "tl_%05d.png",
+) -> Path:
+    """Monta los PNG de ``dir_frames`` que casen con ``patron`` en un MP4 con ffmpeg.
 
+    El patrón por defecto (``tl_%05d.png``) es el que escribe
+    ``generar_frames`` cuando se le pasa ``plantilla="tl_{i:05d}.png"``;
+    si los frames se generaron con otra plantilla, hay que pasar el patrón
+    correspondiente (con ``%05d`` se admiten hasta 99,999 frames).
     Usa libx264 con píxeles yuv420p (compatible con reproductores y
     editores). Devuelve la ruta del vídeo. Falla con RuntimeError si ffmpeg
     devuelve un código distinto de cero.
@@ -132,7 +142,7 @@ def generar_video(dir_frames: str | Path, salida: str | Path, fps: int = 30) -> 
     dir_frames = Path(dir_frames)
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
-    patron = str(dir_frames / "tl_%04d.png")
+    patron = str(dir_frames / patron)
     cmd = [
         "ffmpeg", "-y", "-framerate", str(fps),
         "-i", patron, "-c:v", "libx264", "-pix_fmt", "yuv420p",

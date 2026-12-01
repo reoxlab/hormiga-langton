@@ -6,7 +6,9 @@ La rejilla es infinita y dispersa: solo se guardan las casillas negras, en un
 diccionario Numba ``Dict[int64, boolean]`` con clave ``(fila << 32) | (col &
 0xFFFFFFFF)``. Así la simulación no tiene borde ni tamaño máximo: 10,000,000
 de pasos caben sin redimensionar nada, y el estado es exactamente el conjunto
-de casillas negras (nada más).
+de casillas negras (nada más). El estado completo de la simulación
+añade la posición y la dirección de la hormiga; el hash del estado cubre
+solo la rejilla (las casillas negras), no la hormiga.
 
 Direcciones: 0 = norte (-1, 0), 1 = este (0, +1), 2 = sur (+1, 0),
 3 = oeste (0, -1). Girar a la derecha es ``(d + 1) % 4``; a la izquierda,
@@ -43,11 +45,30 @@ def codificar(fila: int, columna: int) -> int:
     """Codifica una casilla (fila, columna) en una sola clave int64.
 
     La fila ocupa los 32 bits altos y la columna los 32 bajos (en
-    complemento a dos). La codificación es lineal: desplazar una clave por
-    (df, dc) es sumarle ``(df << 32) + dc``, lo que permite comprobar que un
-    patrón se repite desplazado sin decodificar nada.
+    complemento a dos). Rango válido por coordenada: [-2**31, 2**31 - 1].
+
+    OJO: la codificación NO es lineal al sumar: desplazar una clave por
+    (df, dc) NO es sumarle ``(df << 32) + dc``, porque un cambio de signo
+    en la columna produce acarreo o préstamo sobre los 32 bits altos (por
+    ejemplo, codificar(2, -2) es 0x2FFFFFFFE, pero
+    codificar(0, 0) + ((2 << 32) - 2) es 0x1FFFFFFFE, fila 1 en vez de 2).
+    Para desplazar claves, usar ``desplazar_claves`` (decodifica, desplaza
+    y vuelve a codificar).
     """
     return (int(fila) << 32) | (int(columna) & 0xFFFFFFFF)
+
+
+def desplazar_claves(claves, df: int, dc: int) -> set[int]:
+    """Desplaza un conjunto de claves por (df, dc) y devuelve el nuevo conjunto.
+
+    Decodifica cada clave, suma el desplazamiento a (fila, columna) y
+    vuelve a codificar. Es la única forma correcta de comprobar que un
+    patrón se repite desplazado (ver ``detectar_autopista``).
+    """
+    filas, columnas = decodificar(np.array(sorted(claves), dtype=np.int64))
+    return {
+        codificar(int(f), int(c)) for f, c in zip(filas + df, columnas + dc)
+    }
 
 
 def decodificar(claves: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -75,7 +96,7 @@ def _pasos_kernel(negras, fila, columna, direccion, n, hist_f, hist_c, hist_d, g
     Devuelve:
         (fila, columna, direccion) tras los ``n`` pasos.
     """
-    for _ in range(n):
+    for i in range(n):
         clave = (fila << np.int64(32)) | (columna & np.int64(0xFFFFFFFF))
         if clave in negras:
             # Casilla negra: gira a la izquierda y la vuelve blanca.
@@ -88,10 +109,26 @@ def _pasos_kernel(negras, fila, columna, direccion, n, hist_f, hist_c, hist_d, g
         fila += DF[direccion]
         columna += DC[direccion]
         if guardar_hist:
-            hist_f[_] = fila
-            hist_c[_] = columna
-            hist_d[_] = direccion
+            hist_f[i] = fila
+            hist_c[i] = columna
+            hist_d[i] = direccion
     return fila, columna, direccion
+
+
+@njit(cache=True)
+def _claves_array(negras):
+    """Extrae las claves del diccionario a un array int64, sin boxing.
+
+    Recorre el diccionario dentro de Numba y rellena el array directamente:
+    con ~1.15M de claves (10M de pasos) evita crear una lista Python de
+    objetos int intermedios.
+    """
+    out = np.empty(len(negras), dtype=np.int64)
+    i = 0
+    for clave in negras:
+        out[i] = clave
+        i += 1
+    return out
 
 
 @dataclass(frozen=True)
@@ -128,8 +165,9 @@ class Resultado:
 class Hormiga:
     """Una hormiga de Langton sobre una rejilla infinita, inicialmente blanca.
 
-    La hormiga nace en (0, 0) mirando al norte. El estado completo es el
-    conjunto de casillas negras más la posición y dirección de la hormiga.
+    La hormiga nace en (0, 0) mirando al norte. El estado de la rejilla
+    es el conjunto de casillas negras; el estado completo añade la posición
+    y dirección de la hormiga. El hash del estado cubre solo la rejilla.
     """
 
     def __init__(self) -> None:
@@ -142,7 +180,7 @@ class Hormiga:
 
     def claves(self) -> np.ndarray:
         """Claves int64 de las casillas negras, sin ordenar."""
-        return np.array(list(self.negras.keys()), dtype=np.int64)
+        return _claves_array(self.negras)
 
     def coordenadas_negras(self) -> tuple[np.ndarray, np.ndarray]:
         """Coordenadas (filas, columnas) de las casillas negras."""
@@ -155,9 +193,12 @@ class Hormiga:
         (filas, columnas, direcciones) tras cada paso como tres arrays de
         longitud ``n``; si no, devuelve ``None``.
         """
-        hist_f = np.empty(n, dtype=np.int64)
-        hist_c = np.empty(n, dtype=np.int64)
-        hist_d = np.empty(n, dtype=np.int64)
+        # Sin historial, buffers vacíos: reservar 3 arrays de n int64
+        # costaría 24 bytes por paso (240 MB a 10M de pasos) para nada.
+        tam_hist = n if guardar_historial else 0
+        hist_f = np.empty(tam_hist, dtype=np.int64)
+        hist_c = np.empty(tam_hist, dtype=np.int64)
+        hist_d = np.empty(tam_hist, dtype=np.int64)
         self.fila, self.columna, self.direccion = _pasos_kernel(
             self.negras,
             np.int64(self.fila),
@@ -188,7 +229,9 @@ class Hormiga:
                 int(columnas.min()),
                 int(columnas.max()),
             )
-        hash_estado = hashlib.sha256(claves.tobytes()).hexdigest()
+        # Little-endian explícito: el hash debe ser el mismo en
+        # cualquier máquina, no depender del endianness nativo.
+        hash_estado = hashlib.sha256(claves.astype("<i8").tobytes()).hexdigest()
         return Resultado(
             pasos=self.pasos,
             fila=int(self.fila),
@@ -207,10 +250,12 @@ class Hormiga:
         renderizar la evolución sin re-simular desde cero en cada foto.
         """
         fotos = []
-        anterior = 0
-        for punto in sorted(puntos):
-            if punto < anterior:
-                raise ValueError("los puntos de instantánea deben ir en orden creciente")
+        if any(p < self.pasos for p in puntos):
+            raise ValueError("los puntos de instantánea no pueden ser menores que el paso actual")
+        if list(puntos) != sorted(puntos) or len(set(puntos)) != len(puntos):
+            raise ValueError("los puntos de instantánea deben ir en orden estrictamente creciente")
+        anterior = self.pasos
+        for punto in puntos:
             self.avanzar(punto - anterior)
             anterior = punto
             filas, columnas = self.coordenadas_negras()
@@ -252,21 +297,28 @@ def detectar_autopista(
     2. El conjunto de casillas que cambian durante el ciclo es el mismo del
        ciclo anterior, desplazado por ese vector (el patrón se repite).
 
+    Exige ``ciclos >= 2``: con un solo ciclo no hay nada con qué comparar
+    el patrón, y con cero no hay ni desplazamiento que medir.
+
     Devuelve un diccionario con ``verificado`` (bool), ``desde_paso``,
     ``periodo``, ``desplazamiento`` [df, dc], ``ciclos_comprobados`` y
     ``detalle`` (texto con lo que falló, si algo falló).
     """
+    if ciclos < 2:
+        raise ValueError("detectar_autopista exige ciclos >= 2 para comparar ciclos entre sí")
+    if desde_paso < 0:
+        raise ValueError("desde_paso no puede ser negativo")
     hormiga = Hormiga()
     hormiga.avanzar(desde_paso)
     anterior = set(int(k) for k in hormiga.claves())
-    fila_ant, col_ant = hormiga.fila, hormiga.columna
+    fila_prev, col_prev = hormiga.fila, hormiga.columna
     direccion_ant = hormiga.direccion
     desplazamiento = None
     for ciclo in range(ciclos):
         hormiga.avanzar(periodo)
-        df = hormiga.fila - fila_ant
-        dc = hormiga.columna - col_ant
-        fila_ant, col_ant = hormiga.fila, hormiga.columna
+        df = hormiga.fila - fila_prev
+        dc = hormiga.columna - col_prev
+        fila_prev, col_prev = hormiga.fila, hormiga.columna
         if desplazamiento is None:
             desplazamiento = (df, dc)
         elif (df, dc) != desplazamiento:
@@ -289,10 +341,11 @@ def detectar_autopista(
             }
         actual = set(int(k) for k in hormiga.claves())
         cambiadas_ahora = actual.symmetric_difference(anterior)
-        # Las casillas que cambiaron en el ciclo anterior, desplazadas.
-        turno = (desplazamiento[0] << 32) + desplazamiento[1]
         if ciclo > 0:
-            esperadas = {k + turno for k in cambiadas_antes}
+            # Las casillas que cambiaron en el ciclo anterior, desplazadas
+            # por el vector del ciclo (con decodificación correcta, no con
+            # suma lineal de claves: cruzar columna 0 rompería la suma).
+            esperadas = desplazar_claves(cambiadas_antes, desplazamiento[0], desplazamiento[1])
             if cambiadas_ahora != esperadas:
                 return {
                     "verificado": False,

@@ -35,6 +35,11 @@ Tras `N` pasos, la implementación debe imprimir:
 - `direccion_final`: `"norte"`, `"este"`, `"sur"` u `"oeste"`.
 - `celdas_negras`: número de casillas negras.
 - `caja`: `[min_fila, max_fila, min_columna, max_columna]` de las casillas negras.
+  Si no hay casillas negras, la caja es `[0, 0, 0, 0]` (idéntica a una única
+  casilla negra en `(0, 0)`; el conteo las distingue).
+- Rango de coordenadas de la codificación 32+32 bits: cada coordenada debe
+  estar en `[-2**31, 2**31 - 1]`; fuera de ese rango la clave deja de ser
+  única.
 - `hash_estado`: SHA-256 hexadecimal (64 caracteres) de las claves de las
   casillas negras ordenadas, donde cada clave es `(fila << 32) | (columna &
   0xFFFFFFFF)` como entero de 64 bits con signo, serializada en little-endian
