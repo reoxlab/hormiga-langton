@@ -1,0 +1,16 @@
+{
+  "pasos": 1000000,
+  "posicion_final": [
+    19032,
+    -19056
+  ],
+  "direccion_final": "norte",
+  "celdas_negras": 114952,
+  "caja": [
+    -22,
+    19034,
+    -19057,
+    29
+  ],
+  "hash_estado": "9b6c5b0fe1860c6404a89dfbbe070076777b8c4695f4562df3c085a562f13150"
+}
